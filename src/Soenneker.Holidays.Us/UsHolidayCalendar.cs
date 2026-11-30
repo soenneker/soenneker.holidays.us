@@ -29,7 +29,8 @@ public sealed class UsHolidayCalendar
     public bool IsHoliday(DateOnly date)
     {
         ValidateYear(date);
-        if (Occurrences.Any(h => h.Date == date))
+        int index = FirstOnOrAfter(date);
+        if (index < Occurrences.Count && Occurrences[index].Date == date)
             return true;
         EnsureResolved();
         return false;
@@ -41,10 +42,28 @@ public sealed class UsHolidayCalendar
     public bool IsHoliday(DateOnly date, TimeOnly time)
     {
         ValidateYear(date);
-        if (Occurrences.Any(h => h.Date == date && h.Contains(time)))
-            return true;
+        for (int i = FirstOnOrAfter(date); i < Occurrences.Count && Occurrences[i].Date == date; i++)
+        {
+            if (Occurrences[i].Contains(time))
+                return true;
+        }
         EnsureResolved();
         return false;
+    }
+
+    private int FirstOnOrAfter(DateOnly date)
+    {
+        int low = 0;
+        int high = Occurrences.Count;
+        while (low < high)
+        {
+            int mid = low + (high - low) / 2;
+            if (Occurrences[mid].Date < date)
+                low = mid + 1;
+            else
+                high = mid;
+        }
+        return low;
     }
 
     private void ValidateYear(DateOnly date)
