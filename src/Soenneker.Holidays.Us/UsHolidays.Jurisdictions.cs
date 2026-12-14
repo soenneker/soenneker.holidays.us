@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using System.Threading;
 
 namespace Soenneker.Holidays.Us;
 
@@ -23,15 +24,17 @@ public static partial class UsHolidays
     /// <summary>Returns the sourced rule selection for a state.</summary>
     /// <exception cref="ArgumentOutOfRangeException">The state is not supported.</exception>
     public static UsStateHolidayDefinition GetStateDefinition(UsState state) =>
-        _states.FirstOrDefault(s => s.State == state) ?? throw new ArgumentOutOfRangeException(nameof(state));
+        _byState.TryGetValue(state, out UsStateHolidayDefinition? definition) ? definition : throw new ArgumentOutOfRangeException(nameof(state));
 
     /// <summary>Resolves a two-letter postal abbreviation, ignoring case and surrounding whitespace.</summary>
     /// <exception cref="ArgumentException">The code is not one of the 50 states or D.C.</exception>
     public static UsState GetState(string stateCode)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(stateCode);
-        return _states.FirstOrDefault(s => string.Equals(s.Code, stateCode.Trim(), StringComparison.OrdinalIgnoreCase))?.State
-            ?? throw new ArgumentException("Use a two-letter U.S. state or D.C. postal abbreviation.", nameof(stateCode));
+        if (_byCode.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(stateCode.AsSpan().Trim(), out UsState state))
+            return state;
+
+        throw new ArgumentException("Use a two-letter U.S. state or D.C. postal abbreviation.", nameof(stateCode));
     }
 
     /// <summary>Returns nationwide federal holidays in a calendar year, retaining actual and optionally observed dates.</summary>
@@ -41,9 +44,21 @@ public static partial class UsHolidays
     /// <param name="additionalHolidays">Optional authoritative declared holiday occurrences.</param>
     public static UsHolidayCalendar GetAllFederalHolidays(int year,
         HolidayObservance observance = HolidayObservance.NearestWeekday, bool includeInaugurationDay = false,
-        IEnumerable<UsHolidayOccurrence>? additionalHolidays = null) =>
-        GetCalendar(year, includeInaugurationDay ? _federalHolidays.Append(UsHolidayId.InaugurationDay) : _federalHolidays,
+        IEnumerable<UsHolidayOccurrence>? additionalHolidays = null)
+    {
+        ValidateYear(year);
+        ValidateObservance(observance);
+        ref UsHolidayCalendar? slot = ref _calendars[0, (int)observance, includeInaugurationDay ? 1 : 0];
+        if (additionalHolidays is null && Volatile.Read(ref slot) is { } cached && cached.Year == year)
+            return cached;
+
+        UsHolidayCalendar calendar = GetCalendar(year, includeInaugurationDay ? _federalHolidays.Append(UsHolidayId.InaugurationDay) : _federalHolidays,
             observance, additionalHolidays);
+        if (additionalHolidays is null)
+            Volatile.Write(ref slot, calendar);
+
+        return calendar;
+    }
 
     /// <summary>Returns the selected state's holiday dates, including holidays shared with the federal calendar.</summary>
     /// <param name="year">Gregorian year, 1583 through 9998. Current formulas are projected without historical enactment filtering.</param>
@@ -62,12 +77,23 @@ public static partial class UsHolidays
         IEnumerable<UsHolidayOccurrence>? additionalHolidays = null)
     {
         UsStateHolidayDefinition definition = GetStateDefinition(state);
+        ValidateYear(year);
+        ValidateObservance(observance);
+        bool cacheable = additionalHolidays is null;
+        ref UsHolidayCalendar? slot = ref _calendars[(int)state, (int)observance, includeConditionalHolidays ? 1 : 0];
+        if (cacheable && Volatile.Read(ref slot) is { } cached && cached.Year == year)
+            return cached;
+
         IEnumerable<UsHolidayOccurrence> declarations = GetPublishedStateDeclarations(state, year);
         additionalHolidays = additionalHolidays is null ? declarations : declarations.Concat(additionalHolidays);
         IEnumerable<UsHolidayId> ids = includeConditionalHolidays
             ? definition.Holidays.Concat(definition.ConditionalHolidays)
             : definition.Holidays;
-        return GetCalendar(year, ids, observance, additionalHolidays);
+        UsHolidayCalendar calendar = GetCalendar(year, ids, observance, additionalHolidays);
+        if (cacheable)
+            Volatile.Write(ref slot, calendar);
+
+        return calendar;
     }
 
     /// <summary>Returns a state calendar using a case-insensitive two-letter postal abbreviation.

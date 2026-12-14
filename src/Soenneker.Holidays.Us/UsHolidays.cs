@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -21,7 +22,19 @@ public static partial class UsHolidays
 {
     private static readonly IReadOnlyDictionary<UsHolidayId, UsHolidayDefinition> _byId;
 
-    static UsHolidays() => _byId = _definitions.ToDictionary(d => d.Id);
+    private static readonly FrozenDictionary<string, UsState> _byCode;
+    private static readonly FrozenDictionary<UsState, UsStateHolidayDefinition> _byState;
+    private static readonly UsHolidayCalendar?[,,] _calendars;
+
+    static UsHolidays()
+    {
+        _byId = _definitions.ToFrozenDictionary(d => d.Id);
+        _byCode = _states.ToFrozenDictionary(s => s.Code, s => s.State, StringComparer.OrdinalIgnoreCase);
+        _byState = _states.ToFrozenDictionary(s => s.State);
+        // Retain only the latest requested year per jurisdiction, observance and inclusion option.
+        // State zero represents federal holidays. Caller-supplied occurrences always bypass the cache.
+        _calendars = new UsHolidayCalendar?[_states.Max(s => (int)s.State) + 1, Enum.GetValues<HolidayObservance>().Length, 2];
+    }
 
     /// <summary>The immutable catalog, including rules that require external dates.</summary>
     public static IReadOnlyList<UsHolidayDefinition> Definitions => _definitions;
@@ -62,10 +75,10 @@ public static partial class UsHolidays
     {
         ValidateYear(year);
         ValidateObservance(observance);
-        UsHolidayDefinition[] selected = (holidays ?? _definitions.Select(d => d.Id)).Distinct().Select(GetDefinition).ToArray();
-        var occurrences = new List<UsHolidayOccurrence>();
+        IReadOnlyList<UsHolidayDefinition> selected = holidays is null ? _definitions : holidays.Distinct().Select(GetDefinition).ToArray();
+        var occurrences = new List<UsHolidayOccurrence>(selected.Count);
         var unresolved = new List<UsHolidayDefinition>();
-        var supplied = new HashSet<UsHolidayId>();
+        HashSet<UsHolidayId>? supplied = null;
 
         if (additionalHolidays is not null)
         {
@@ -79,15 +92,16 @@ public static partial class UsHolidays
                 if (occurrence.Date.Year != year)
                     continue;
                 occurrences.Add(occurrence);
-                supplied.Add(occurrence.Id);
+                (supplied ??= new HashSet<UsHolidayId>()).Add(occurrence.Id);
             }
         }
 
-        foreach (UsHolidayDefinition definition in selected)
+        for (int i = 0; i < selected.Count; i++)
         {
+            UsHolidayDefinition definition = selected[i];
             if (definition.RequiresExternalDates || year < definition.MinimumYear || year > definition.MaximumYear)
             {
-                if (!supplied.Contains(definition.Id))
+                if (supplied?.Contains(definition.Id) != true)
                     unresolved.Add(definition);
                 continue;
             }
@@ -95,10 +109,12 @@ public static partial class UsHolidays
             // Include December 31 observances of the next year's January 1, and vice versa.
             int firstYear = observance == HolidayObservance.None ? year : Math.Max(definition.MinimumYear, year - 1);
             int lastYear = observance == HolidayObservance.None ? year : Math.Min(definition.MaximumYear, year + 1);
-            foreach (int actualYear in Enumerable.Range(firstYear, lastYear - firstYear + 1))
+            for (int actualYear = firstYear; actualYear <= lastYear; actualYear++)
             {
-                foreach (DateOnly actual in definition.Calculate!(actualYear))
+                IReadOnlyList<DateOnly> dates = definition.Calculate!(actualYear);
+                for (int d = 0; d < dates.Count; d++)
                 {
+                    DateOnly actual = dates[d];
                     if (actual.Year == year)
                         occurrences.Add(new(definition.Id, definition.Name, actual, actual, definition.StartTime, definition.EndTime));
 
