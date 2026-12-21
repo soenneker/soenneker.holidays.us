@@ -19,7 +19,9 @@ public sealed class UsHolidayCalendar
     internal UsHolidayCalendar(int year, List<UsHolidayOccurrence> occurrences, List<UsHolidayDefinition> unresolved)
     {
         Year = year;
-        Occurrences = Array.AsReadOnly(occurrences.Distinct().OrderBy(h => h.Date).ThenBy(h => h.Id).ToArray());
+        Occurrences = occurrences.Count < 2
+            ? occurrences.AsReadOnly()
+            : Array.AsReadOnly(occurrences.Distinct().OrderBy(h => h.Date).ThenBy(h => h.Id).ToArray());
         UnresolvedHolidays = unresolved.AsReadOnly();
     }
 

@@ -75,7 +75,12 @@ public static partial class UsHolidays
     {
         ValidateYear(year);
         ValidateObservance(observance);
-        IReadOnlyList<UsHolidayDefinition> selected = holidays is null ? _definitions : holidays.Distinct().Select(GetDefinition).ToArray();
+        IReadOnlyList<UsHolidayDefinition> selected = holidays switch
+        {
+            null => _definitions,
+            UsHolidayId[] ids when ids.Length <= 8 => SelectSmallSet(ids),
+            _ => holidays.Distinct().Select(GetDefinition).ToArray()
+        };
         var occurrences = new List<UsHolidayOccurrence>(selected.Count);
         var unresolved = new List<UsHolidayDefinition>();
         HashSet<UsHolidayId>? supplied = null;
@@ -179,6 +184,18 @@ public static partial class UsHolidays
             _ => 0
         };
         return date.AddDays(offset);
+    }
+
+    private static List<UsHolidayDefinition> SelectSmallSet(ReadOnlySpan<UsHolidayId> ids)
+    {
+        var result = new List<UsHolidayDefinition>(ids.Length);
+        for (int i = 0; i < ids.Length; i++)
+        {
+            if (!ids[..i].Contains(ids[i]))
+                result.Add(GetDefinition(ids[i]));
+        }
+
+        return result;
     }
 
     private static void ValidateYear(int year)

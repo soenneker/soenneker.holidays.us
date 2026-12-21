@@ -305,4 +305,14 @@ public sealed class UsHolidaysTests
         catch (T) { return; }
         throw new Exception($"Expected {typeof(T).Name}.");
     }
+
+    [Test]
+    public async System.Threading.Tasks.Task SmallSelectionsPreserveDistinctChronologicalOccurrences()
+    {
+        UsHolidayId[] ids = [UsHolidayId.ChristmasDay, UsHolidayId.NewYearsDay, UsHolidayId.ChristmasDay];
+        var calendar = UsHolidays.GetCalendar(2026, ids);
+        await Assert.That(calendar.Occurrences.Count).IsEqualTo(2);
+        await Assert.That(calendar.Occurrences[0].Id).IsEqualTo(UsHolidayId.NewYearsDay);
+        await Assert.That(calendar.Occurrences[1].Id).IsEqualTo(UsHolidayId.ChristmasDay);
+    }
 }
