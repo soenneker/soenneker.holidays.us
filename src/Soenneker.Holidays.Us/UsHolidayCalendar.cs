@@ -1,6 +1,6 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
-using System.Linq;
 
 namespace Soenneker.Holidays.Us;
 
@@ -19,12 +19,13 @@ public sealed class UsHolidayCalendar
     internal UsHolidayCalendar(int year, List<UsHolidayOccurrence> occurrences, List<UsHolidayDefinition> unresolved)
     {
         Year = year;
-        if (occurrences.Count is > 1 and <= 32)
+        const int insertionSortLimit = 6;
+        if (occurrences.Count is > 1 and <= insertionSortLimit)
             SortSmallCalendar(occurrences);
+        else if (occurrences.Count > insertionSortLimit && !IsStrictlyOrdered(occurrences))
+            SortLargeCalendar(occurrences);
 
-        Occurrences = occurrences.Count <= 32 || IsStrictlyOrdered(occurrences)
-            ? occurrences.AsReadOnly()
-            : Array.AsReadOnly(occurrences.Distinct().OrderBy(h => h.Date).ThenBy(h => h.Id).ToArray());
+        Occurrences = occurrences.AsReadOnly();
         UnresolvedHolidays = unresolved.AsReadOnly();
     }
 
@@ -38,6 +39,80 @@ public sealed class UsHolidayCalendar
         }
 
         return true;
+    }
+
+    private static void SortLargeCalendar(List<UsHolidayOccurrence> occurrences)
+    {
+        // DateOnly uses 22 bits. The remaining 10 bits in the high word hold the catalog ID.
+        // Sort the original index last to retain input order for matching dates and IDs.
+        ulong[]? rented = null;
+        Span<ulong> keys = occurrences.Count <= 256 ? stackalloc ulong[occurrences.Count] :
+            (rented = ArrayPool<ulong>.Shared.Rent(occurrences.Count)).AsSpan(0, occurrences.Count);
+        UsHolidayOccurrence[]? copy = null;
+        try
+        {
+            bool sorted = true;
+            ulong previous = 0;
+            for (int i = 0; i < keys.Length; i++)
+            {
+                UsHolidayOccurrence item = occurrences[i];
+                if ((uint)item.Id >= 1024)
+                {
+                    SortSmallCalendar(occurrences);
+                    return;
+                }
+                ulong key = ((ulong)item.Date.DayNumber << 42) | ((ulong)item.Id << 32) | (uint)i;
+                sorted &= key >= previous;
+                keys[i] = previous = key;
+            }
+
+            if (!sorted)
+            {
+                keys.Sort();
+                copy = ArrayPool<UsHolidayOccurrence>.Shared.Rent(occurrences.Count);
+                occurrences.CopyTo(copy);
+            }
+
+            CompactCalendar(occurrences, keys, copy);
+        }
+        finally
+        {
+            if (copy != null)
+                ArrayPool<UsHolidayOccurrence>.Shared.Return(copy, clearArray: true);
+            if (rented != null)
+                ArrayPool<ulong>.Shared.Return(rented);
+        }
+    }
+
+    private static void CompactCalendar(List<UsHolidayOccurrence> occurrences, ReadOnlySpan<ulong> keys, UsHolidayOccurrence[]? copy)
+    {
+        int count = 0;
+        HashSet<UsHolidayOccurrence>? seen = null;
+        for (int start = 0; start < keys.Length;)
+        {
+            int end = start + 1;
+            while (end < keys.Length && (keys[end] >> 32) == (keys[start] >> 32))
+                end++;
+
+            // Only occurrences with the same date and ID can be duplicates.
+            int first = count;
+            bool useSet = end - start > 8 && keys.Length > 32;
+            if (useSet)
+            {
+                seen ??= new HashSet<UsHolidayOccurrence>();
+                seen.Clear();
+            }
+            for (int i = start; i < end; i++)
+            {
+                UsHolidayOccurrence item = copy == null ? occurrences[i] : copy[unchecked((int)keys[i])];
+                if (useSet ? !seen!.Add(item) : count > first && occurrences.IndexOf(item, first, count - first) >= 0)
+                    continue;
+
+                occurrences[count++] = item;
+            }
+            start = end;
+        }
+        occurrences.RemoveRange(count, occurrences.Count - count);
     }
 
     // The builder owns this list. Keep the first occurrence and preserve input order for equal dates and IDs.

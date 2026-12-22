@@ -7,6 +7,21 @@ namespace Soenneker.Holidays.Us.Tests;
 public sealed class UsHolidaysTests
 {
     [Test]
+    public void Large_calendars_keep_the_first_copy_and_preserve_order_for_equal_keys()
+    {
+        DateOnly date = new(2026, 1, 1);
+        var supplied = Enumerable.Range(0, 40)
+            .Select(i => new UsHolidayOccurrence(UsHolidayId.NewYearsDay, $"Interval {i}", date, date, new TimeOnly(0, i)))
+            .ToArray();
+        var calendar = UsHolidays.GetCalendar(2026, Array.Empty<UsHolidayId>(),
+            additionalHolidays: supplied.Concat(supplied.Reverse().Select(item => item with { })));
+
+        Equal(supplied.Length, calendar.Occurrences.Count);
+        for (int i = 0; i < supplied.Length; i++)
+            Check(ReferenceEquals(supplied[i], calendar.Occurrences[i]));
+    }
+
+    [Test]
     public void Direct_checks_validate_all_identifiers_and_respect_unresolved_rules()
     {
         var date = new DateOnly(2021, 12, 31);
