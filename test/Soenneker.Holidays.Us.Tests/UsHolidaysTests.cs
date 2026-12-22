@@ -156,6 +156,23 @@ public sealed class UsHolidaysTests
     }
 
     [Test]
+    public void SmallCalendarsKeepDistinctSameDayEntriesInInputOrder()
+    {
+        var day = new DateOnly(2026, 7, 4);
+        var first = new UsHolidayOccurrence(UsHolidayId.IndependenceDay, "First", day, day);
+        var second = first with { Name = "Second" };
+        var ids = new List<UsHolidayId> { UsHolidayId.ChristmasDay, UsHolidayId.NewYearsDay, UsHolidayId.ChristmasDay };
+
+        UsHolidayCalendar calendar = UsHolidays.GetCalendar(2026, ids, additionalHolidays: [first, second, first with { }]);
+
+        Equal(4, calendar.Occurrences.Count);
+        Equal(UsHolidayId.NewYearsDay, calendar.Occurrences[0].Id);
+        Check(ReferenceEquals(first, calendar.Occurrences[1]));
+        Check(ReferenceEquals(second, calendar.Occurrences[2]));
+        Equal(UsHolidayId.ChristmasDay, calendar.Occurrences[3].Id);
+    }
+
+    [Test]
     public void CoincidentHolidaysAreRetainedAndDuplicateSelectionsAreRemoved()
     {
         UsHolidayCalendar calendar = UsHolidays.GetCalendar(2026,

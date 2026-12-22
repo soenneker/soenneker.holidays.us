@@ -19,10 +19,40 @@ public sealed class UsHolidayCalendar
     internal UsHolidayCalendar(int year, List<UsHolidayOccurrence> occurrences, List<UsHolidayDefinition> unresolved)
     {
         Year = year;
-        Occurrences = occurrences.Count < 2
+        if (occurrences.Count is > 1 and <= 16)
+            SortSmallCalendar(occurrences);
+
+        Occurrences = occurrences.Count <= 16
             ? occurrences.AsReadOnly()
             : Array.AsReadOnly(occurrences.Distinct().OrderBy(h => h.Date).ThenBy(h => h.Id).ToArray());
         UnresolvedHolidays = unresolved.AsReadOnly();
+    }
+
+    // The builder owns this list. Keep the first occurrence and preserve input order for equal dates and IDs.
+    private static void SortSmallCalendar(List<UsHolidayOccurrence> occurrences)
+    {
+        int count = 0;
+        for (int i = 0; i < occurrences.Count; i++)
+        {
+            UsHolidayOccurrence item = occurrences[i];
+            if (occurrences.IndexOf(item, 0, count) >= 0)
+                continue;
+
+            int position = count;
+            while (position > 0)
+            {
+                UsHolidayOccurrence previous = occurrences[position - 1];
+                if (previous.Date < item.Date || (previous.Date == item.Date && previous.Id <= item.Id))
+                    break;
+
+                occurrences[position--] = previous;
+            }
+
+            occurrences[position] = item;
+            count++;
+        }
+
+        occurrences.RemoveRange(count, occurrences.Count - count);
     }
 
     /// <summary>Checks whether any selected holiday covers part of a local date.</summary>

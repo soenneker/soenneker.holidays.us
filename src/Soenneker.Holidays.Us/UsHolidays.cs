@@ -79,6 +79,8 @@ public static partial class UsHolidays
         {
             null => _definitions,
             UsHolidayId[] ids when ids.Length <= 8 => SelectSmallSet(ids),
+            List<UsHolidayId> list when list.GetType() == typeof(List<UsHolidayId>) && list.Count <= 8 =>
+                SelectSmallSet(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(list)),
             _ => holidays.Distinct().Select(GetDefinition).ToArray()
         };
         var occurrences = new List<UsHolidayOccurrence>(selected.Count);
