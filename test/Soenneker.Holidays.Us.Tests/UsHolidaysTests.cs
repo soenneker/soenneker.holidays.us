@@ -6,6 +6,29 @@ namespace Soenneker.Holidays.Us.Tests;
 
 public sealed class UsHolidaysTests
 {
+    [Test]
+    public void Direct_checks_validate_all_identifiers_and_respect_unresolved_rules()
+    {
+        var date = new DateOnly(2021, 12, 31);
+        UsHolidayId[] rules = [UsHolidayId.Diwali, UsHolidayId.NewYearsDay];
+        Check(UsHolidays.IsHoliday(date, rules, HolidayObservance.NearestWeekday));
+        Throws<InvalidOperationException>(() => UsHolidays.IsHoliday(date, rules));
+        Throws<InvalidOperationException>(() => UsHolidays.IsHoliday(date, [UsHolidayId.Diwali]));
+        Throws<ArgumentOutOfRangeException>(() => UsHolidays.IsHoliday(date, [UsHolidayId.NewYearsDay, (UsHolidayId)(-1)],
+            HolidayObservance.NearestWeekday));
+    }
+
+    [Test]
+    public void Weekly_calendars_preserve_distinct_occurrences_on_the_same_date()
+    {
+        var date = new DateOnly(2026, 1, 4);
+        var extra = new UsHolidayOccurrence(UsHolidayId.Sunday, "Additional", date, date);
+        var calendar = UsHolidays.GetCalendar(2026, [UsHolidayId.Sunday], additionalHolidays: [extra, extra]);
+        Equal(53, calendar.Occurrences.Count);
+        Equal(extra, calendar.Occurrences[0]);
+        Equal(date, calendar.Occurrences[1].Date);
+    }
+
     // Published 2026 OPM, Hawaii, Alabama, Maryland, and Texas calendars provide independent fixtures.
     [Test]
     [Arguments(UsHolidayId.NewYearsDay, 1, 1)]

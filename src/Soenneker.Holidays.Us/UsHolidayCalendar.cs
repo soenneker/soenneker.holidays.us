@@ -19,13 +19,25 @@ public sealed class UsHolidayCalendar
     internal UsHolidayCalendar(int year, List<UsHolidayOccurrence> occurrences, List<UsHolidayDefinition> unresolved)
     {
         Year = year;
-        if (occurrences.Count is > 1 and <= 16)
+        if (occurrences.Count is > 1 and <= 32)
             SortSmallCalendar(occurrences);
 
-        Occurrences = occurrences.Count <= 16
+        Occurrences = occurrences.Count <= 32 || IsStrictlyOrdered(occurrences)
             ? occurrences.AsReadOnly()
             : Array.AsReadOnly(occurrences.Distinct().OrderBy(h => h.Date).ThenBy(h => h.Id).ToArray());
         UnresolvedHolidays = unresolved.AsReadOnly();
+    }
+
+    // Weekly rules emit sorted dates. Equal dates still need ID ordering and deduplication.
+    private static bool IsStrictlyOrdered(List<UsHolidayOccurrence> occurrences)
+    {
+        for (int i = 1; i < occurrences.Count; i++)
+        {
+            if (occurrences[i - 1].Date >= occurrences[i].Date)
+                return false;
+        }
+
+        return true;
     }
 
     // The builder owns this list. Keep the first occurrence and preserve input order for equal dates and IDs.
@@ -107,6 +119,9 @@ public sealed class UsHolidayCalendar
     private void EnsureResolved()
     {
         if (UnresolvedHolidays.Count != 0)
-            throw new InvalidOperationException("Selected holiday dates are unresolved. Supply their dates before treating an unmatched date as a non-holiday.");
+            ThrowUnresolved();
     }
+
+    internal static void ThrowUnresolved() =>
+        throw new InvalidOperationException("Selected holiday dates are unresolved. Supply their dates before treating an unmatched date as a non-holiday.");
 }

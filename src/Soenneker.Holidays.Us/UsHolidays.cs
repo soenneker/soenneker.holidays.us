@@ -25,10 +25,12 @@ public static partial class UsHolidays
     private static readonly FrozenDictionary<string, UsState> _byCode;
     private static readonly FrozenDictionary<UsState, UsStateHolidayDefinition> _byState;
     private static readonly UsHolidayCalendar?[,,] _calendars;
+    private static readonly UsHolidayDefinition[] _federalDefinitions;
 
     static UsHolidays()
     {
         _byId = _definitions.ToFrozenDictionary(d => d.Id);
+        _federalDefinitions = _federalHolidays.Select(GetDefinition).ToArray();
         _byCode = _states.ToFrozenDictionary(s => s.Code, s => s.State, StringComparer.OrdinalIgnoreCase);
         _byState = _states.ToFrozenDictionary(s => s.State);
         // Retain only the latest requested year per jurisdiction, observance and inclusion option.
@@ -75,14 +77,7 @@ public static partial class UsHolidays
     {
         ValidateYear(year);
         ValidateObservance(observance);
-        IReadOnlyList<UsHolidayDefinition> selected = holidays switch
-        {
-            null => _definitions,
-            UsHolidayId[] ids when ids.Length <= 8 => SelectSmallSet(ids),
-            List<UsHolidayId> list when list.GetType() == typeof(List<UsHolidayId>) && list.Count <= 8 =>
-                SelectSmallSet(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(list)),
-            _ => holidays.Distinct().Select(GetDefinition).ToArray()
-        };
+        IReadOnlyList<UsHolidayDefinition> selected = SelectDefinitions(holidays);
         var occurrences = new List<UsHolidayOccurrence>(selected.Count);
         var unresolved = new List<UsHolidayDefinition>();
         HashSet<UsHolidayId>? supplied = null;
@@ -113,31 +108,7 @@ public static partial class UsHolidays
                 continue;
             }
 
-            // Include December 31 observances of the next year's January 1, and vice versa.
-            int firstYear = observance == HolidayObservance.None ? year : Math.Max(definition.MinimumYear, year - 1);
-            int lastYear = observance == HolidayObservance.None ? year : Math.Min(definition.MaximumYear, year + 1);
-            for (int actualYear = firstYear; actualYear <= lastYear; actualYear++)
-            {
-                IReadOnlyList<DateOnly> dates = definition.Calculate!(actualYear);
-                for (int d = 0; d < dates.Count; d++)
-                {
-                    DateOnly actual = dates[d];
-                    if (actual.Year == year)
-                        occurrences.Add(new(definition.Id, definition.Name, actual, actual, definition.StartTime, definition.EndTime));
-
-                    HolidayObservance effectiveObservance = definition.Id switch
-                    {
-                        UsHolidayId.Sunday or UsHolidayId.SaturdayHoliday or UsHolidayId.SaturdayHalfHoliday or
-                            UsHolidayId.WednesdayHalfHoliday => HolidayObservance.None,
-                        UsHolidayId.InaugurationDay when observance != HolidayObservance.None => HolidayObservance.SundayToMonday,
-                        _ when definition.StartTime.HasValue || definition.EndTime.HasValue => HolidayObservance.None,
-                        _ => observance
-                    };
-                    DateOnly observed = GetObservedDate(actual, effectiveObservance);
-                    if (observed != actual && observed.Year == year)
-                        occurrences.Add(new(definition.Id, definition.Name, observed, actual));
-                }
-            }
+            Evaluate(definition, year, observance, occurrences, default);
         }
 
         return new UsHolidayCalendar(year, occurrences, unresolved);
@@ -148,7 +119,106 @@ public static partial class UsHolidays
     public static bool IsHoliday(DateOnly date, IEnumerable<UsHolidayId> holidays, HolidayObservance observance = HolidayObservance.None)
     {
         ArgumentNullException.ThrowIfNull(holidays);
-        return GetCalendar(date.Year, holidays, observance).IsHoliday(date);
+        int year = date.Year;
+        ValidateYear(year);
+        ValidateObservance(observance);
+        if (holidays is UsHolidayId[] { Length: 1 } ids)
+        {
+            UsHolidayDefinition single = GetDefinition(ids[0]);
+            if (single.RequiresExternalDates || year < single.MinimumYear || year > single.MaximumYear)
+                UsHolidayCalendar.ThrowUnresolved();
+
+            return Evaluate(single, year, observance, null, date);
+        }
+
+        IReadOnlyList<UsHolidayDefinition> selected = SelectDefinitions(holidays);
+        bool unresolved = false;
+        for (int i = 0; i < selected.Count; i++)
+        {
+            UsHolidayDefinition definition = selected[i];
+            if (definition.RequiresExternalDates || year < definition.MinimumYear || year > definition.MaximumYear)
+            {
+                unresolved = true;
+                continue;
+            }
+
+            if (Evaluate(definition, year, observance, null, date))
+                return true;
+        }
+
+        if (unresolved)
+            UsHolidayCalendar.ThrowUnresolved();
+
+        return false;
+    }
+
+    private static IReadOnlyList<UsHolidayDefinition> SelectDefinitions(IEnumerable<UsHolidayId>? holidays) =>
+        holidays switch
+        {
+            null => _definitions,
+            _ when ReferenceEquals(holidays, _federalHolidays) => _federalDefinitions,
+            UsHolidayId[] ids when ids.Length <= 32 => SelectSmallSet(ids),
+            List<UsHolidayId> list when list.GetType() == typeof(List<UsHolidayId>) && list.Count <= 32 =>
+                SelectSmallSet(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(list)),
+            _ => holidays.Distinct().Select(GetDefinition).ToArray()
+        };
+
+    // A null destination requests a date match without constructing a calendar.
+    private static bool Evaluate(UsHolidayDefinition definition, int year, HolidayObservance observance,
+        List<UsHolidayOccurrence>? destination, DateOnly target)
+    {
+        HolidayObservance policy = definition.Id switch
+        {
+            UsHolidayId.Sunday or UsHolidayId.SaturdayHoliday or UsHolidayId.SaturdayHalfHoliday or
+                UsHolidayId.WednesdayHalfHoliday => HolidayObservance.None,
+            UsHolidayId.InaugurationDay when observance != HolidayObservance.None => HolidayObservance.SundayToMonday,
+            _ when definition.StartTime.HasValue || definition.EndTime.HasValue => HolidayObservance.None,
+            _ => observance
+        };
+
+        int firstYear = year;
+        int lastYear = year;
+        if (policy != HolidayObservance.None)
+        {
+            // December weekends can carry into Monday January 1 or 2. Only a
+            // Saturday January 1 can be observed on the preceding December 31.
+            DayOfWeek start = new DateOnly(year, 1, 1).DayOfWeek;
+            if (year > definition.MinimumYear && (start == DayOfWeek.Monday ||
+                (start == DayOfWeek.Sunday && policy == HolidayObservance.WeekendToMonday)))
+                firstYear--;
+            if (policy == HolidayObservance.NearestWeekday && year < definition.MaximumYear &&
+                new DateOnly(year, 12, 31).DayOfWeek == DayOfWeek.Friday)
+                lastYear++;
+        }
+
+        for (int actualYear = firstYear; actualYear <= lastYear; actualYear++)
+        {
+            IReadOnlyList<DateOnly> dates = definition.Calculate!(actualYear);
+            if (destination is not null && actualYear == year && dates.Count > 1)
+                destination.EnsureCapacity(destination.Count + dates.Count);
+
+            for (int d = 0; d < dates.Count; d++)
+            {
+                DateOnly actual = dates[d];
+                if (destination is null)
+                {
+                    if (actual == target || (policy != HolidayObservance.None && GetObservedDate(actual, policy) == target))
+                        return true;
+                    continue;
+                }
+
+                if (actual.Year == year)
+                    destination.Add(new(definition.Id, definition.Name, actual, actual, definition.StartTime, definition.EndTime));
+
+                if (policy == HolidayObservance.None)
+                    continue;
+                DateOnly observed = GetObservedDate(actual, policy);
+                if (observed != actual && observed.Year == year)
+                    destination.Add(new(definition.Id, definition.Name, observed, actual));
+            }
+        }
+
+        return false;
     }
 
     /// <summary>Calculates Western Easter using the Meeus/Jones/Butcher Gregorian computus.</summary>
